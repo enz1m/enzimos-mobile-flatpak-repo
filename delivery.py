@@ -864,11 +864,9 @@ class EdgeAdmin:
                 "expression": self.expression(), "provider": self.edge.get("provider", "cloudflare_r2"),
                 "description": self.tag, "parameters": {"host": self.edge["bucket_domain"]}}
         if rule != previous:
-            updated = [rule if item == previous else item for item in rules] if mine else [*rules, rule]
-            result = self.api.call("PUT", f"/zones/{self.zone}/cloud_connector/rules", updated)
-            if [item for item in result if item.get("description") != self.tag] != [
-                    item for item in rules if item.get("description") != self.tag]:
-                raise DeliveryError("Cloudflare changed another Cloud Connector rule")
+            if len(rules) != len(mine):
+                raise DeliveryError("Cloud Connector updates would recreate other rules in this zone")
+            self.api.call("PUT", f"/zones/{self.zone}/cloud_connector/rules", [rule])
         return rule["enabled"]
 
     def phase_rule(self, phase, ref, rule):
