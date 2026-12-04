@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Sign and publish the enzimOS Mobile Flatpak repository."""
+import argparse
+import base64
+import configparser
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from release_tools import approved_runtime_refs, file_digest, ref_commits
+
+HERE = Path(__file__).resolve().parent
+APPS = Path(os.environ.get("ENZFLAT_APPS", HERE / "apps/apps.json"))
+APPROVALS = Path(os.environ.get("ENZFLAT_APPROVALS", HERE / "deploy/approved-apps.json"))
+COLLECTION = "org.enzimos.MobileApps"
+BRANCH = "alpha"
+FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+
+def fail(message):
+    print(f"enzflat: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(argv, **kwargs):
+    result = subprocess.run(argv, **kwargs)
+    if result.returncode != 0:
+        detail = ((result.stdout or "") + (result.stderr or "")).strip() if kwargs.get("capture_output") else ""
+        fail(f"{Path(argv[0]).name} failed ({result.returncode}) {detail}".rstrip())
+    return result
+
+
+def private_directory(path):
+    path = Path(path).resolve()
+    info = path.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        fail(f"{path} must be a private folder (mode 0700) owned by you")
+    return path
+
+
+def separate_paths(left, right):
+    left, right = Path(left).resolve(), Path(right).resolve()
+    if left == right or left in right.parents or right in left.parents:
+        fail("source, output, repository and signing folders must not overlap")
+
+
+def checked_refs(repo):
+    refs = run(["ostree", f"--repo={repo}", "refs"], capture_output=True, text=True).stdout.split()
+    allowed = {e["id"] for e in apps()}
+    runtimes = approved_runtime_refs(json.loads(APPROVALS.read_text()))
+    for ref in refs:
+        if ref.startswith("runtime/"):
+            if ref not in runtimes:
+                fail(f"unapproved runtime ref: {ref}")
+            continue
+        if re.fullmatch(r"appstream2?/[A-Za-z0-9_]+", ref):
+            continue
+        match = re.fullmatch(rf"app/([A-Za-z0-9_.-]+)/[A-Za-z0-9_]+/{BRANCH}", ref)
+        if match is None:
+            fail(f"unsupported repository ref: {ref}")
+        if match[1] not in allowed:
+            fail(f"unapproved app ref: {ref}")
+    return refs
+
+
+def signer_fingerprint(home):
+    out = run(["gpg", "--homedir", str(home), "--batch", "--with-colons", "--list-secret-keys"],
+              capture_output=True, text=True).stdout
+    prints = [line.split(":")[9] for line in out.splitlines() if line.startswith("fpr:")]
+    if not prints:
+        fail("the signing home has no secret key")
+    return prints[0]
+
+
+def public_key(home, fingerprint):
+    """The signing key as a .flatpakrepo GPGKey value: base64, no armour."""
+    key = run(["gpg", "--homedir", str(home), "--batch", "--export", fingerprint], capture_output=True).stdout
+    if not key:
+        fail("cannot export the signing key")
+    return base64.b64encode(key).decode()
+
+
+def apps():
+    return json.loads(APPS.read_text())["apps"]
+
+
+def app(app_id):
+    for entry in apps():
+        if entry["id"] == app_id:
+            return entry
+    fail(f"{app_id} is not in apps/apps.json")
+
+
+def command_init(args):
+    repo = Path(args.repository)
+    if (repo / "config").exists():
+        fail(f"{repo} already holds a repository")
+    repo.mkdir(parents=True, exist_ok=True)
+    run(["ostree", "init", "--mode=archive-z2", f"--repo={repo}"])
+    run(["ostree", f"--repo={repo}", "config", "set", "core.collection-id", COLLECTION])
+    print(f"initialized {repo} ({COLLECTION})")
+
+
+def add_appstream_listings(repo, catalog, url, home, fingerprint):
+    """Overlay approved listing metadata on Flatpak's generated AppStream."""
+    from PIL import Image
+
+    listings = {listing["id"]: listing for listing in catalog}
+    galleries = {}
+    for listing in catalog:
+        if not listing.get("screenshots"):
+            continue
+        gallery = ET.Element("screenshots")
+        for index, shot in enumerate(listing["screenshots"]):
+            attributes = {"type": "default"} if index == 0 else {}
+            screenshot = ET.SubElement(gallery, "screenshot", attributes)
+            if shot["caption"]:
+                ET.SubElement(screenshot, "caption").text = shot["caption"]
+            relative = shot["url"].removeprefix("/repo/")
+            with Image.open(repo / relative) as image:
+                ET.SubElement(screenshot, "image", type="source", width=str(image.width),
+                              height=str(image.height)).text = url + relative
+        galleries[listing["id"]] = gallery
+
+    ostree = ["ostree", f"--repo={repo}"]
+    for ref in checked_refs(repo):
+        if ref.startswith("appstream2/"):
+            xml_name = "appstream.xml"
+        elif ref.startswith("appstream/"):
+            xml_name = "appstream.xml.gz"
+        else:
+            continue
+        compressed = xml_name.endswith(".gz")
+        data = run([*ostree, "cat", ref, f"/{xml_name}"], capture_output=True).stdout
+        components = ET.fromstring(gzip.decompress(data) if compressed else data)
+        changed = False
+        for component in components.findall("component"):
+            app_id = component.findtext("id", "")
+            listing = listings.get(app_id) or listings.get(app_id.removesuffix(".desktop"))
+            if listing is None:
+                continue
+            gallery = galleries.get(listing["id"])
+            if gallery is not None:
+                previous = component.find("screenshots")
+                if previous is not None:
+                    component.remove(previous)
+                component.append(gallery)
+                changed = True
+            notes = listing.get("release_notes")
+            version = listing.get("version")
+            if not notes or not version:
+                continue
+            for release in component.findall("./releases/release"):
+                if release.get("version") != version:
+                    continue
+                for previous in release.findall("description"):
+                    if "{http://www.w3.org/XML/1998/namespace}lang" not in previous.attrib:
+                        release.remove(previous)
+                ET.SubElement(ET.SubElement(release, "description"), "p").text = notes
+                changed = True
+                break
+        if not changed:
+            continue
+        data = ET.tostring(components, encoding="utf-8", xml_declaration=True)
+        with tempfile.TemporaryDirectory(prefix="enzflat-appstream.") as temporary:
+            overlay = Path(temporary) / "overlay"
+            overlay.mkdir()
+            (overlay / xml_name).write_bytes(gzip.compress(data, mtime=0) if compressed else data)
+            run([*ostree, "commit", f"--branch={ref}", f"--tree=ref={ref}", f"--tree=dir={overlay}",
+                 "--owner-uid=0", "--owner-gid=0",
+                 "--subject=Reviewed store listings", f"--add-metadata-string=ostree.collection-binding={COLLECTION}",
+                 f"--gpg-sign={fingerprint}", f"--gpg-homedir={home}"], stdout=sys.stderr)
+
+
+def screenshot_dimensions(width, height):
+    if width >= height:
+        return 640 <= width <= 3840 and 360 <= height <= 2160
+    return 360 <= width <= 2160 and 540 <= height <= 3840
+
+
+def command_publish(args):
+    """Sign the summary, write static deltas and the client files that add this remote."""
+    repo = Path(args.repository).resolve()
+    home = private_directory(args.signer)
+    separate_paths(home, repo)
+    fingerprint = signer_fingerprint(home)
+    refs = checked_refs(repo)
+    parsed = urllib.parse.urlsplit(args.url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.query or parsed.fragment or '\n' in args.url:
+        fail("repository URL must be an absolute HTTP(S) URL without a query or fragment")
+    update = ["flatpak", "build-update-repo", "--title=enzimOS Mobile Apps", f"--default-branch={BRANCH}",
+              f"--collection-id={COLLECTION}", f"--gpg-sign={fingerprint}", f"--gpg-homedir={home}"]
+    key = public_key(home, fingerprint)
+    url = args.url.rstrip("/") + "/"
+    (repo / "enzimos-mobile.flatpakrepo").write_text(
+        "[Flatpak Repo]\nTitle=enzimOS Mobile Apps\nComment=Apps from the enzimOS project\n"
+        f"Url={url}\nCollectionID={COLLECTION}\nDefaultBranch={BRANCH}\nGPGKey={key}\n")
+    local_runtimes = {ref.removeprefix("runtime/") for ref in refs if ref.startswith("runtime/")}
+    published = []
+    for ref in refs:
+        kind, _, rest = ref.partition("/")
+        name = rest.split("/")[0]
+        if kind != "app" or not rest.endswith("/" + BRANCH):
+            continue
+        title = next((e.get("title", name) for e in apps() if e["id"] == name), name)
+        if not isinstance(title, str) or any(character in title for character in "\r\n\0"):
+            fail("application titles must be single-line descriptor values")
+        runtime_repo = FLATHUB
+        if local_runtimes:
+            metadata = configparser.ConfigParser(interpolation=None)
+            metadata.read_string(run(["ostree", f"--repo={repo}", "cat", ref, "/metadata"],
+                                     capture_output=True, text=True).stdout)
+            if metadata.get("Application", "runtime", fallback="") in local_runtimes:
+                runtime_repo = url + "enzimos-mobile.flatpakrepo"
+        # GNOME Software queries the signed summary through a temporary remote.
+        # A legacy CollectionID in the app descriptor can hide its refs there.
+        (repo / f"{name}.flatpakref").write_text(
+            f"[Flatpak Ref]\nTitle={title}\nName={name}\nBranch={BRANCH}\nUrl={url}\n"
+            f"IsRuntime=false\nGPGKey={key}\nRuntimeRepo={runtime_repo}\n")
+        published.append(name)
+    catalog = []
+    for name in sorted(set(published)):
+        entry = app(name)
+        listing = {"id": name, "title": entry.get("title", name),
+                   "description": entry.get("description", "An application from the enzimOS project."),
+                   "download": f"/repo/{name}.flatpakref"}
+        if entry.get("listing_root"):
+            root = Path(entry["listing_root"]).resolve(strict=True)
+            separate_paths(home, root)
+            from PIL import Image
+            def copy_image(relative, icon=False):
+                if not isinstance(relative, str) or not re.fullmatch(r"(?:icon\.png|screenshots/[A-Za-z0-9_.-]+\.(?:png|jpg|jpeg|webp))", relative):
+                    fail("invalid reviewed image path")
+                source = root / relative
+                if source.is_symlink() or not source.resolve(strict=True).is_relative_to(root) or source.stat().st_size > (2 if icon else 8) * 1024**2:
+                    fail("reviewed image escapes listing or exceeds its size limit")
+                with Image.open(source) as image:
+                    width, height = image.size
+                    if image.format not in ("PNG", "JPEG", "WEBP") or getattr(image, "n_frames", 1) != 1:
+                        fail("unsupported reviewed image")
+                    if icon and not (image.format == "PNG" and width == height and 128 <= width <= 1024):
+                        fail("invalid reviewed icon")
+                    if not icon and not screenshot_dimensions(width, height):
+                        fail("invalid reviewed screenshot dimensions")
+                    image.verify()
+                target = repo / "media" / name / relative
+                if not target.resolve().is_relative_to(repo):
+                    fail("public image destination escapes the release repository")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                return f"/repo/media/{name}/{relative}"
+            for field in ("summary", "developer", "version", "release_notes", "license", "homepage", "support_url", "categories", "privacy", "source", "package_sha256"):
+                if field in entry:
+                    listing[field] = entry[field]
+            listing["icon"] = copy_image(entry["icon"], True)
+            listing["screenshots"] = [{"url": copy_image(shot["file"]), "caption": shot["caption"]} for shot in entry["screenshots"]]
+        catalog.append(listing)
+    (repo / "catalog.json").write_text(json.dumps({"apps": catalog}, indent=2) + "\n")
+    listings = any(listing.get("screenshots") or listing.get("release_notes") for listing in catalog)
+    if listings or args.base_state:
+        run([*update, "--no-update-summary", str(repo)], stdout=sys.stderr)
+        if listings:
+            add_appstream_listings(repo, catalog, url, home, fingerprint)
+        update.append("--no-update-appstream")
+    # SDK deltas duplicate large build-only images in each delivery snapshot.
+    sdk_ids = {ref.split("/")[1] for ref in refs if ref.startswith("runtime/") and ref.split("/")[1].endswith(".Sdk")}
+    if args.base_state:
+        # The active release keeps the deltas of unchanged refs.
+        base = json.loads(Path(args.base_state).read_text())
+        active = base["commits"]
+        changed = {ref: commit for ref, commit in ref_commits(repo).items()
+                   if active.get(ref) != commit and ref.split("/")[1] not in sdk_ids}
+        generate_deltas(repo, changed, active, Path(base["objects"]))
+        run([*update, str(repo)], stdout=sys.stderr)
+    else:
+        update.extend(f"--static-delta-ignore-ref={sdk}" for sdk in sorted(sdk_ids))
+        run([*update, "--generate-static-deltas", "--static-delta-jobs=4", str(repo)], stdout=sys.stderr)
+    print(json.dumps({"repository": str(repo), "url": url, "apps": sorted(published), "signer": fingerprint}, indent=2))
+
+
+def generate_deltas(repo, changed, active, base_objects):
+    """Write static deltas for changed refs, from empty and from the active commit.
+
+    ostree generates deltas only from its own objects, not through core.parent,
+    so they are made in a temporary repository linked to both object sets."""
+    if not changed:
+        return
+    with tempfile.TemporaryDirectory(prefix=".deltas.", dir=base_objects.parent.parent) as temporary:
+        complete = Path(temporary)
+        run(["ostree", "init", "--mode=archive-z2", f"--repo={complete}"])
+        for objects in (base_objects, repo / "objects"):
+            for path in objects.rglob("*"):
+                target = complete / "objects" / path.relative_to(objects)
+                if path.is_dir():
+                    target.mkdir(exist_ok=True)
+                elif not target.exists():
+                    try:
+                        os.link(path, target)
+                    except OSError:
+                        shutil.copyfile(path, target)
+        for ref, commit in changed.items():
+            for source in ["--empty"] + ([f"--from={active[ref]}"] if ref in active else []):
+                run(["ostree", f"--repo={complete}", "static-delta", "generate", source, f"--to={commit}"],
+                    stdout=subprocess.DEVNULL)
+        for path in sorted((complete / "deltas").rglob("*")):
+            if path.is_file():
+                target = repo / "deltas" / path.relative_to(complete / "deltas")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(path, target)
+
+
+def command_import(args):
+    entry = app(args.app)
+    home = private_directory(args.signer)
+    separate_paths(home, args.repository)
+    separate_paths(home, args.source_repository)
+    if not re.fullmatch(r"[A-Za-z0-9_]+", args.arch):
+        fail("invalid architecture")
+    fingerprint = signer_fingerprint(home)
+    ref = f"app/{entry['id']}/{args.arch}/{BRANCH}"
+    run(["flatpak", "build-commit-from", f"--src-repo={Path(args.source_repository).resolve()}",
+         f"--src-ref={ref}", "--untrusted", "--no-update-summary",
+         f"--gpg-sign={fingerprint}", f"--gpg-homedir={home}", args.repository, ref])
+
+
+def command_bundle(args):
+    from release_tools import make_bundle, make_incremental_bundle
+    home = private_directory(args.signer)
+    separate_paths(home, args.repository)
+    separate_paths(home, args.output)
+    separate_paths(args.repository, args.output)
+    repo, output = Path(args.repository).resolve(), Path(args.output).resolve()
+    refs = checked_refs(repo)
+    if args.base_state:
+        if args.parent is not None:
+            fail("an incremental release takes its parent from --base-state")
+        base = json.loads(Path(args.base_state).read_text())
+        print(json.dumps(make_incremental_bundle(repo, Path(base["objects"]), base, output)), file=sys.stderr)
+    else:
+        make_bundle(repo, output, refs, args.parent)
+    run(["gpg", "--homedir", str(home), "--batch", "--local-user", signer_fingerprint(home),
+         "--output", str(output) + ".asc", "--armor", "--detach-sign", str(output)])
+    print(f"signed release bundle: {args.output}")
+
+
+def metainfo_release(repository, ref, app_id):
+    """The newest release version and its notes from the app's AppStream metainfo, or (None, None)."""
+    for path in (f"/files/share/metainfo/{app_id}.metainfo.xml", f"/files/share/appdata/{app_id}.appdata.xml"):
+        result = subprocess.run(["ostree", f"--repo={repository}", "cat", ref, path], capture_output=True)
+        if result.returncode == 0:
+            release = ET.fromstring(result.stdout).find("./releases/release")
+            if release is None or not release.get("version"):
+                return None, None
+            notes = [" ".join("".join(part.itertext()).split()) for part in release.findall("./description/*")]
+            return release.get("version"), " ".join(note for note in notes if note) or None
+    return None, None
+
+
+def source_commit(repository, ref):
+    """The source revision a build recorded in its commit body, if any."""
+    shown = run(["ostree", f"--repo={repository}", "show", ref], capture_output=True, text=True).stdout
+    found = re.search(r"^\s*Source commit ([0-9a-f]{40})\s*$", shown, re.M)
+    return found.group(1) if found else None
+
+
+def released_listing(app_id, listing, repository, ref):
+    """The active listing of an app, updated to describe the build being released.
+
+    A new app starts from its curated entry. Screenshots, icon and review text
+    carry over; version, release notes and source revision follow the build."""
+    curated = next((entry for entry in apps() if entry["id"] == app_id), None)
+    if listing is None and curated is None:
+        fail(f"{app_id} is neither published nor in the curated catalog")
+    listing = dict(listing or curated)
+    listing.pop("package_sha256", None)
+    version, notes = metainfo_release(repository, ref, app_id)
+    version = version or (curated or {}).get("version")
+    for field, value in (("version", version), ("release_notes", notes if version else None)):
+        if value:
+            listing[field] = value
+        else:
+            listing.pop(field, None)
+    if isinstance(listing.get("source"), dict):
+        commit = source_commit(repository, ref)
+        listing["source"] = {key: value for key, value in listing["source"].items() if key != "commit"}
+        if commit:
+            listing["source"]["commit"] = commit
+    return listing
+
+
+def fetch_active_release(host, cache):
+    """Copy the package host's active release bundle and signature, reusing an identical cached copy."""
+    root = "/srv/enzimos-mobile-flatpak/current"
+    ssh = ["ssh", "-o", "BatchMode=yes", host]
+    active = run([*ssh, "readlink", root], capture_output=True, text=True).stdout.strip()
+    digest = active.rpartition("/")[2]
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        fail(f"{host} reports no active release")
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    bundle = cache / "active.tar.gz"
+    if not (bundle.is_file() and Path(str(bundle) + ".asc").is_file()
+            and file_digest(bundle) == digest):
+        for suffix in ("", ".asc"):
+            partial_file = cache / f"incoming{suffix}"
+            with partial_file.open("wb") as stream:
+                run([*ssh, "cat", f"/srv/enzimos-mobile-flatpak/releases/{digest}/bundle.tar.gz{suffix}"], stdout=stream)
+            partial_file.replace(Path(str(bundle) + suffix))
+    if file_digest(bundle) != digest:
+        fail("the active release changed while it was copied; run the release again")
+    return bundle
+
+
+def command_release(args):
+    """Publish approved app and runtime refs as an incremental release on top of the active one."""
+    from incremental import default_mirror, mirror_lock, rebase, retained_listings
+    if not args.app and not args.runtime:
+        fail("name at least one app or --runtime ref")
+    if (args.base is None) == (args.base_host is None):
+        fail("pass exactly one of --base and --base-host")
+    runtimes = approved_runtime_refs(json.loads(APPROVALS.read_text()))
+    for ref in args.runtime:
+        if ref not in runtimes:
+            fail(f"{ref} is not an approved runtime ref")
+    output = Path(args.output).resolve()
+    if output.exists():
+        fail(f"{output} already exists")
+    mirror = Path(args.mirror or default_mirror()).resolve()
+    url = args.url.rstrip("/") + "/"
+    home = private_directory(args.signer)
+    for path in (args.source_repository, output, mirror):
+        separate_paths(home, path)
+    with mirror_lock(mirror), tempfile.TemporaryDirectory(prefix="enzflat-release.", dir=mirror.parent) as temporary:
+        work = Path(temporary)
+        base = Path(args.base).resolve() if args.base else fetch_active_release(args.base_host, mirror.parent / "active")
+        separate_paths(home, base)
+        repo, state = rebase(work, HERE / "enzflat", base, Path(str(base) + ".asc"),
+                             Path(args.keyring).resolve(), args.base_url or url, mirror)
+        live = {listing["id"]: listing for listing in retained_listings(work, repo)}
+        source = Path(args.source_repository).resolve()
+        for app_id in args.app:
+            ref = f"app/{app_id}/{args.arch}/{BRANCH}"
+            live[app_id] = released_listing(app_id, live.get(app_id), source, ref)
+        catalog = work / "catalog.json"
+        catalog.write_text(json.dumps({"apps": list(live.values())}))
+        environment = {**os.environ, "ENZFLAT_APPS": str(catalog)}
+        for app_id in args.app:
+            shutil.rmtree(repo / "media" / app_id, ignore_errors=True)
+            run([HERE / "enzflat", "import", app_id, "--source-repository", source,
+                 "--repository", repo, "--signer", home, "--arch", args.arch], env=environment)
+        fingerprint = signer_fingerprint(home)
+        for ref in args.runtime:
+            run(["flatpak", "build-commit-from", f"--src-repo={source}", f"--src-ref={ref}", "--untrusted",
+                 "--no-update-summary", f"--gpg-sign={fingerprint}", f"--gpg-homedir={home}", repo, ref])
+        run([HERE / "enzflat", "publish", "--repository", repo, "--signer", home, "--url", url,
+             "--base-state", state], env=environment, stdout=sys.stderr)
+        run([HERE / "enzflat", "bundle", "--repository", repo, "--signer", home, "--output", output,
+             "--base-state", state], env=environment)
+    run(["gpgv", "--keyring", str(Path(args.keyring).resolve()), str(output) + ".asc", str(output)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(json.dumps({"bundle": str(output), "bytes": output.stat().st_size,
+                      "apps": args.app, "runtimes": args.runtime}))
+
+
+def command_upload(args):
+    from release_tools import upload
+    upload(Path(args.bundle), args.url, Path(args.token_file))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="enzflat", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init", help="create an empty repository")
+    p.add_argument("--repository", required=True)
+    p.set_defaults(func=command_init)
+    p = sub.add_parser("publish", help="sign the summary and write the .flatpakrepo and .flatpakref files")
+    p.add_argument("--repository", required=True)
+    p.add_argument("--signer", required=True)
+    p.add_argument("--url", required=True, help="the address clients use, such as https://apps.example.org/")
+    p.add_argument("--base-state", help=argparse.SUPPRESS)
+    p.set_defaults(func=command_publish)
+    p = sub.add_parser("import", help="approve and sign one app ref from an unsigned build repository")
+    p.add_argument("app")
+    p.add_argument("--source-repository", required=True)
+    p.add_argument("--repository", required=True)
+    p.add_argument("--signer", required=True)
+    p.add_argument("--arch", default="aarch64")
+    p.set_defaults(func=command_import)
+    p = sub.add_parser("bundle", help="package and sign an approved published repository for delivery")
+    p.add_argument("--repository", required=True)
+    p.add_argument("--signer", required=True)
+    p.add_argument("--output", required=True)
+    p.add_argument("--parent", help=argparse.SUPPRESS)
+    p.add_argument("--base-state", help=argparse.SUPPRESS)
+    p.set_defaults(func=command_bundle)
+    p = sub.add_parser("release", help="sign an incremental release of approved apps on top of the active release")
+    p.add_argument("app", nargs="*", help="app ids from the catalog to import")
+    p.add_argument("--runtime", action="append", default=[], help="approved runtime ref to import (repeatable)")
+    p.add_argument("--source-repository", required=True, help="unsigned build repository holding the refs")
+    p.add_argument("--base", help="the active release bundle; its .asc must sit beside it")
+    p.add_argument("--base-host", help="SSH host to copy the active release bundle from")
+    p.add_argument("--signer", required=True, help="private mobile signing GnuPG home")
+    p.add_argument("--output", required=True)
+    p.add_argument("--url", default="https://mobile-flatpak.enzim.dev/repo/", help="the address clients use")
+    receiver = os.environ.get("ENZFLAT_RECEIVER")
+    p.add_argument("--base-url", default=receiver.rstrip("/") + "/repo/" if receiver else None,
+                   help="where to read the active repository (default: $ENZFLAT_RECEIVER/repo/, else --url)")
+    p.add_argument("--keyring", default=str(HERE / "deploy/release-key.gpg"), help="pinned public release key")
+    p.add_argument("--mirror", help="private verified object mirror (default: XDG state directory)")
+    p.add_argument("--arch", default="aarch64")
+    p.set_defaults(func=command_release)
+    p = sub.add_parser("upload", help="upload a signed release via the restricted HTTPS publishing service")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--url", default="https://mobile-flatpak-upload.enzim.dev/api/v1/publish")
+    p.add_argument("--token-file", required=True)
+    p.set_defaults(func=command_upload)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

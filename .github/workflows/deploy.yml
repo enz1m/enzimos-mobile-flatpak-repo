@@ -1,0 +1,71 @@
+name: Deploy signed Flatpak release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release containing repository.tar.gz and repository.tar.gz.asc
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: flatpak-mobile
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.repository == 'enz1m/enzimos-mobile-flatpak-repo' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Download approved release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ ]] || exit 1
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release" --pattern 'repository.tar.gz*'
+      - name: Verify the pinned release signature
+        run: gpgv --keyring "$GITHUB_WORKSPACE/deploy/release-key.gpg" "$RUNNER_TEMP/release/repository.tar.gz.asc" "$RUNNER_TEMP/release/repository.tar.gz"
+      - name: Deliver the signed release over HTTPS
+        env:
+          UPLOAD_TOKEN: ${{ secrets.FLATPAK_UPLOAD_TOKEN }}
+          # The receiver's DNS-only hostname once the public one is proxied.
+          RECEIVER: https://mobile-flatpak-upload.enzim.dev
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_DELIVERY_TOKEN: ${{ secrets.CLOUDFLARE_DELIVERY_TOKEN }}
+        run: |
+          : "${R2_ENDPOINT:?}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}" "${CLOUDFLARE_DELIVERY_TOKEN:?}"
+          umask 077
+          printf '%s' "$UPLOAD_TOKEN" > "$RUNNER_TEMP/upload-token"
+          trap 'rm -f "$RUNNER_TEMP/upload-token"' EXIT
+          ./enzflat upload --bundle "$RUNNER_TEMP/release/repository.tar.gz" --token-file "$RUNNER_TEMP/upload-token" \
+            --url "$RECEIVER/api/v1/publish"
+      - name: Mirror the release to object storage and switch the edge
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_DELIVERY_TOKEN: ${{ secrets.CLOUDFLARE_DELIVERY_TOKEN }}
+          RECEIVER: https://mobile-flatpak-upload.enzim.dev
+        run: |
+          # ostree pulls the receiver's active commits when a backend missed a release.
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ostree > /dev/null
+          python3 mirror.py publish --bundle "$RUNNER_TEMP/release/repository.tar.gz" --scratch "$RUNNER_TEMP" \
+            --resync-from "$RECEIVER"
+          python3 delivery.py status --config deploy/delivery.json
+      - name: Confirm public delivery
+        run: |
+          curl --fail --silent --show-error https://mobile-flatpak.enzim.dev/health
+          curl --fail --silent --show-error https://mobile-flatpak.enzim.dev/enzimos-mobile.flatpakrepo | grep '^Url=https://mobile-flatpak.enzim.dev/repo/$'
+          # 405 from the origin, 401 or 403 from object storage.
+          [[ "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X PUT https://mobile-flatpak.enzim.dev/repo/config)" =~ ^40[135]$ ]]
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X POST https://mobile-flatpak-upload.enzim.dev/api/v1/publish)" = 401

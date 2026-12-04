@@ -1,0 +1,57 @@
+{
+ "backends": [
+  {
+   "name": "r2",
+   "type": "s3",
+   "bucket": "enzimos-mobile-flatpak",
+   "region": "auto",
+   "endpoint_env": "R2_ENDPOINT",
+   "access_key_env": "R2_ACCESS_KEY_ID",
+   "secret_key_env": "R2_SECRET_ACCESS_KEY",
+   "public_url": "https://mobile-flatpak-r2.enzim.dev/"
+  }
+ ],
+ "edge": {
+  "type": "cloudflare",
+  "zone": "b694901a178fb6298aa1aea2bfb816a3",
+  "host": "mobile-flatpak.enzim.dev",
+  "public_url": "https://mobile-flatpak.enzim.dev/",
+  "token_env": "CLOUDFLARE_DELIVERY_TOKEN",
+  "origin_ip": "54.36.98.63",
+  "upload_host": "mobile-flatpak-upload.enzim.dev",
+  "bucket": "enzimos-mobile-flatpak",
+  "bucket_domain": "mobile-flatpak-r2.enzim.dev",
+  "routes": {
+   "prefixes": [
+    "/repo/",
+    "/_index/"
+   ],
+   "paths": [
+    "/enzimos-mobile.flatpakrepo",
+    "/catalog.json"
+   ]
+  },
+  "index_match": {
+   "prefixes": [
+    "/repo/"
+   ],
+   "exclude": [
+    "/repo/objects/",
+    "/repo/deltas/"
+   ],
+   "paths": [
+    "/enzimos-mobile.flatpakrepo",
+    "/catalog.json"
+   ]
+  }
+ },
+ "retention": {
+  "releases": 3,
+  "days": 14
+ },
+ "managed": [
+  "repo/",
+  "enzimos-mobile.flatpakrepo",
+  "catalog.json"
+ ]
+}

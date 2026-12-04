@@ -1,0 +1,54 @@
+(mobile_flatpak_read) {
+    header X-Content-Type-Options nosniff
+    header Strict-Transport-Security "max-age=31536000"
+    @other_methods not method GET HEAD
+    respond @other_methods 405
+
+    respond /health 200
+    @bundle path /api/v1/current/bundle.tar.gz /api/v1/current/bundle.tar.gz.asc
+    handle @bundle {
+        uri strip_prefix /api/v1/current
+        root * /srv/enzimos-mobile-flatpak/current
+        header Cache-Control no-store
+        file_server
+    }
+    handle /enzimos-mobile.flatpakrepo {
+        root * /srv/enzimos-mobile-flatpak/current/repo
+        header Cache-Control no-store
+        file_server
+    }
+    handle /catalog.json {
+        root * /srv/enzimos-mobile-flatpak/current/repo
+        header Cache-Control no-store
+        file_server
+    }
+    handle_path /repo/* {
+        root * /srv/enzimos-mobile-flatpak/current/repo
+        file_server {
+            hide .git .lock tmp
+        }
+    }
+    respond 404
+}
+
+mobile-flatpak.enzim.dev {
+    route {
+        import mobile_flatpak_read
+    }
+}
+
+mobile-flatpak-upload.enzim.dev {
+    route {
+        @upload {
+            method POST
+            path /api/v1/publish
+        }
+        handle @upload {
+            request_body {
+                max_size 2147483648
+            }
+            reverse_proxy 127.0.0.1:8191
+        }
+        import mobile_flatpak_read
+    }
+}
