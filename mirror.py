@@ -286,8 +286,9 @@ def resync(config, source, keyring, scratch):
         subprocess.run(["ostree", "init", "--mode=archive-z2", f"--repo={mirror}"], check=True)
         subprocess.run(["ostree", f"--repo={mirror}", "remote", "add", "--no-gpg-verify", "source", source + "/repo/"],
                        check=True)
-        subprocess.run(["ostree", f"--repo={mirror}", "pull", "--mirror", "source",
-                        *sorted(set(metadata["commits"].values()))], check=True, stdout=subprocess.DEVNULL)
+        if metadata["commits"]:
+            subprocess.run(["ostree", f"--repo={mirror}", "pull", "--mirror", "source",
+                            *sorted(set(metadata["commits"].values()))], check=True, stdout=subprocess.DEVNULL)
         tree = work / "tree"
         for relative, digest in metadata["files"].items():
             if not inventory_path(relative):

@@ -93,10 +93,12 @@ def sync_mirror(mirror, commits, url, keyring):
     subprocess.run([*ostree, "remote", "delete", "--if-exists", "active"], check=True)
     subprocess.run([*ostree, "remote", "add", "--set=gpg-verify=true", "--set=gpg-verify-summary=true",
                     f"--gpg-import={keyring}", "active", url], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([*ostree, "pull", "--depth=0", "active", *sorted(set(commits.values()))],
-                   check=True, stdout=subprocess.DEVNULL)
+    if commits:
+        subprocess.run([*ostree, "pull", "--depth=0", "active", *sorted(set(commits.values()))],
+                       check=True, stdout=subprocess.DEVNULL)
     heads = mirror / "refs/heads"
     shutil.rmtree(heads)
+    heads.mkdir()
     for ref, commit in commits.items():
         (heads / ref).parent.mkdir(parents=True, exist_ok=True)
         (heads / ref).write_text(commit + "\n")
