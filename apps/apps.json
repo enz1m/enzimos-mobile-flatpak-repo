@@ -1,1 +1,124 @@
-{"apps": []}
+{
+  "apps": [
+    {
+      "id": "io.github.enzui.Text",
+      "title": "Text",
+      "summary": "Text editor",
+      "description": "Text is a lightweight editor for plain text and source files. It opens files given on the command line and through a file chooser. UTF-8 documents are editable; binary and undecodable data use read-only previews. Features:",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/text",
+      "listing_root": "apps/listings/io.github.enzui.Text",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Mail",
+      "title": "Mail",
+      "summary": "Email",
+      "description": "Mail provides a desktop workspace for locally stored messages, drafts, account configuration, rules, signatures and attachment payloads. Configured accounts synchronize mail over TLS-protected IMAP and submit outgoing messages over TLS-protected SMTP. Drafts and queued messages remain available locally while offline.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/mail",
+      "listing_root": "apps/listings/io.github.enzui.Mail",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Messages",
+      "title": "Chats",
+      "summary": "Texts, Signal, Matrix and WhatsApp",
+      "description": "Read and send messages through supported Signal, Matrix, and WhatsApp accounts. Manage conversations, attach files, and receive desktop notifications.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/messages",
+      "listing_root": "apps/listings/io.github.enzui.Messages",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Video",
+      "title": "Videos",
+      "summary": "Video player",
+      "description": "A native video player for local files, network streams and Plex, Jellyfin and Emby libraries.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/video",
+      "listing_root": "apps/listings/io.github.enzui.Video",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Music",
+      "title": "Music",
+      "summary": "Music, radio and podcasts",
+      "description": "Music is a desktop audio player for a local music library, podcast feeds, and public internet radio stations.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/music",
+      "listing_root": "apps/listings/io.github.enzui.Music",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Photos",
+      "title": "Photos",
+      "summary": "Your photos and videos",
+      "description": "Browse photos and videos, organize albums, and make edits without changing the original image. Photos can also connect to an Immich library.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/photos",
+      "listing_root": "apps/listings/io.github.enzui.Photos",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "org.enzimos.Calculator",
+      "title": "Calculator",
+      "summary": "Calculator, unit conversion and history",
+      "description": "Calculator evaluates basic and scientific expressions, converts units, and keeps recent results available in a reusable history.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/calculator",
+      "listing_root": "apps/listings/org.enzimos.Calculator",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Calendar",
+      "title": "Calendar",
+      "summary": "Events and reminders",
+      "description": "Browse calendars by day, week, month, or year. Create events, import calendar files, and receive reminders while Calendar is open.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/calendar",
+      "listing_root": "apps/listings/io.github.enzui.Calendar",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Reader",
+      "title": "Reader",
+      "summary": "PDF, EPUB and comic books",
+      "description": "Read PDF and EPUB documents and CBZ comic books. Open files from your file manager, search your documents, and keep a local reading library.",
+      "developer": "enzimOS",
+      "license": "MIT",
+      "homepage": "https://github.com/enz1m/reader",
+      "listing_root": "apps/listings/io.github.enzui.Reader",
+      "icon": "icon.png",
+      "screenshots": []
+    },
+    {
+      "id": "io.github.enzui.Remote",
+      "title": "Remote",
+      "summary": "VNC, RDP, SPICE and Moonlight remote desktops",
+      "description": "Connect using VNC, RDP, SPICE, RustDesk, or Moonlight. Organize saved connections in folders, import profiles, and use SSH tunnels for compatible protocols.",
+      "developer": "enzimOS",
+      "license": "AGPL-3.0-or-later",
+      "homepage": "https://github.com/enz1m/remote",
+      "listing_root": "apps/listings/io.github.enzui.Remote",
+      "icon": "icon.png",
+      "screenshots": []
+    }
+  ]
+}
