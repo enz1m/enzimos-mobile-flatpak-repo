@@ -12,7 +12,7 @@ import urllib.parse
 import subprocess
 
 PUBLIC_DIRS = {"objects", "refs", "deltas", "delta-indexes", "summaries", "extensions", "media"}
-PUBLIC_FILES = {"config", "summary", "summary.sig", "catalog.json", "enzimos-mobile.flatpakrepo"}
+PUBLIC_FILES = {"config", "summary", "summary.sig", "catalog.json", "enzim-mobile.flatpakrepo", "enzimos-mobile.flatpakrepo"}
 OBJECT = re.compile(r"objects/[0-9a-f]{2}/[0-9a-f]{62}\.(?:commit|commitmeta2?|dirtree|dirmeta|filez)")
 COMMIT = re.compile(r"[0-9a-f]{64}")
 

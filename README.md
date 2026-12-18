@@ -3,11 +3,11 @@
 Add the remote with:
 
 ```sh
-flatpak remote-add --user enzimos-mobile https://mobile-flatpak.enzim.dev/enzimos-mobile.flatpakrepo
+flatpak remote-add --user enzim-mobile https://mobile-flatpak.enzim.dev/enzim-mobile.flatpakrepo
 flatpak remote-ls --user enzimos-mobile
 ```
 
-The mobile repository uses collection ID `org.enzimos.MobileApps`, app branch
+The mobile repository uses collection ID `dev.enzim.MobileApps`, app branch
 `alpha` and the mobile Flatpak signing key. It starts with an empty app catalog.
 The receiver uses `/srv/enzimos-mobile-flatpak` and loopback port 8191.
 

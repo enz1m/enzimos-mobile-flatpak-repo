@@ -720,7 +720,7 @@ def keep(state, retention, now):
     return kept
 
 
-DEFAULT_MANAGED = ("enzimos-mobile/", "repo/", "enzimos-mobile.flatpakrepo", "catalog.json")
+DEFAULT_MANAGED = ("enzimos-mobile/", "repo/", "enzim-mobile.flatpakrepo", "enzimos-mobile.flatpakrepo", "catalog.json")
 
 
 def collect(backend, retention, now, dry_run=False, orphan_age=86400, prefixes=DEFAULT_MANAGED, edge=None):

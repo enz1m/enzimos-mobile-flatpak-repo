@@ -34,7 +34,8 @@ HERE = Path(__file__).resolve().parent
 MAX_UPLOAD = 2 * 1024**3
 MAX_EXPANDED = 8 * 1024**3
 # The Caddy site also serves these two repository files at the site root.
-ALIASES = {"enzimos-mobile.flatpakrepo": "enzimos-mobile.flatpakrepo", "catalog.json": "catalog.json"}
+ALIASES = {"enzim-mobile.flatpakrepo": "enzim-mobile.flatpakrepo", "enzimos-mobile.flatpakrepo": "enzimos-mobile.flatpakrepo",
+           "catalog.json": "catalog.json"}
 
 
 # OSTree object closure ------------------------------------------------------

@@ -12,7 +12,8 @@
         header Cache-Control no-store
         file_server
     }
-    handle /enzimos-mobile.flatpakrepo {
+    @remote path /enzim-mobile.flatpakrepo /enzimos-mobile.flatpakrepo
+    handle @remote {
         root * /srv/enzimos-mobile-flatpak/current/repo
         header Cache-Control no-store
         file_server

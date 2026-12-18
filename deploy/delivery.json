@@ -27,6 +27,7 @@
     "/_index/"
    ],
    "paths": [
+    "/enzim-mobile.flatpakrepo",
     "/enzimos-mobile.flatpakrepo",
     "/catalog.json"
    ]
@@ -40,6 +41,7 @@
     "/repo/deltas/"
    ],
    "paths": [
+    "/enzim-mobile.flatpakrepo",
     "/enzimos-mobile.flatpakrepo",
     "/catalog.json"
    ]
@@ -51,6 +53,7 @@
  },
  "managed": [
   "repo/",
+  "enzim-mobile.flatpakrepo",
   "enzimos-mobile.flatpakrepo",
   "catalog.json"
  ]

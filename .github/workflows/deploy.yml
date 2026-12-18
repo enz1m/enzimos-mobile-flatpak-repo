@@ -65,7 +65,7 @@ jobs:
       - name: Confirm public delivery
         run: |
           curl --fail --silent --show-error https://mobile-flatpak.enzim.dev/health
-          curl --fail --silent --show-error https://mobile-flatpak.enzim.dev/enzimos-mobile.flatpakrepo | grep '^Url=https://mobile-flatpak.enzim.dev/repo/$'
+          curl --fail --silent --show-error https://mobile-flatpak.enzim.dev/enzim-mobile.flatpakrepo | grep '^Url=https://mobile-flatpak.enzim.dev/repo/$'
           # 405 from the origin, 401 or 403 from object storage.
           [[ "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X PUT https://mobile-flatpak.enzim.dev/repo/config)" =~ ^40[135]$ ]]
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X POST https://mobile-flatpak-upload.enzim.dev/api/v1/publish)" = 401

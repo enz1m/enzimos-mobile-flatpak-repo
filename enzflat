@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Sign and publish the enzimOS Mobile Flatpak repository."""
+"""Sign and publish the enzim Mobile Flatpak repository (the enzim apps for enzimOS Mobile)."""
 import argparse
 import base64
 import configparser
@@ -20,7 +20,9 @@ from release_tools import approved_runtime_refs, file_digest, ref_commits
 HERE = Path(__file__).resolve().parent
 APPS = Path(os.environ.get("ENZFLAT_APPS", HERE / "apps/apps.json"))
 APPROVALS = Path(os.environ.get("ENZFLAT_APPROVALS", HERE / "deploy/approved-apps.json"))
-COLLECTION = "org.enzimos.MobileApps"
+COLLECTION = "dev.enzim.MobileApps"
+# The descriptor's name, and the one it was published under before (kept for phones that link it)
+REMOTE_FILES = ("enzim-mobile.flatpakrepo", "enzimos-mobile.flatpakrepo")
 BRANCH = "alpha"
 FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
@@ -196,13 +198,14 @@ def command_publish(args):
     parsed = urllib.parse.urlsplit(args.url)
     if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.query or parsed.fragment or '\n' in args.url:
         fail("repository URL must be an absolute HTTP(S) URL without a query or fragment")
-    update = ["flatpak", "build-update-repo", "--title=enzimOS Mobile Apps", f"--default-branch={BRANCH}",
+    update = ["flatpak", "build-update-repo", "--title=enzim Mobile Apps", f"--default-branch={BRANCH}",
               f"--collection-id={COLLECTION}", f"--gpg-sign={fingerprint}", f"--gpg-homedir={home}"]
     key = public_key(home, fingerprint)
     url = args.url.rstrip("/") + "/"
-    (repo / "enzimos-mobile.flatpakrepo").write_text(
-        "[Flatpak Repo]\nTitle=enzimOS Mobile Apps\nComment=Apps from the enzimOS project\n"
-        f"Url={url}\nCollectionID={COLLECTION}\nDefaultBranch={BRANCH}\nGPGKey={key}\n")
+    for remote_file in REMOTE_FILES:
+        (repo / remote_file).write_text(
+            "[Flatpak Repo]\nTitle=enzim Mobile Apps\nComment=Apps from the enzim project\n"
+            f"Url={url}\nCollectionID={COLLECTION}\nDefaultBranch={BRANCH}\nGPGKey={key}\n")
     local_runtimes = {ref.removeprefix("runtime/") for ref in refs if ref.startswith("runtime/")}
     published = []
     for ref in refs:
@@ -219,7 +222,7 @@ def command_publish(args):
             metadata.read_string(run(["ostree", f"--repo={repo}", "cat", ref, "/metadata"],
                                      capture_output=True, text=True).stdout)
             if metadata.get("Application", "runtime", fallback="") in local_runtimes:
-                runtime_repo = url + "enzimos-mobile.flatpakrepo"
+                runtime_repo = url + REMOTE_FILES[0]
         # GNOME Software queries the signed summary through a temporary remote.
         # A legacy CollectionID in the app descriptor can hide its refs there.
         (repo / f"{name}.flatpakref").write_text(
@@ -230,7 +233,7 @@ def command_publish(args):
     for name in sorted(set(published)):
         entry = app(name)
         listing = {"id": name, "title": entry.get("title", name),
-                   "description": entry.get("description", "An application from the enzimOS project."),
+                   "description": entry.get("description", "An application from the enzim project."),
                    "download": f"/repo/{name}.flatpakref"}
         if entry.get("listing_root"):
             root = Path(entry["listing_root"]).resolve(strict=True)
