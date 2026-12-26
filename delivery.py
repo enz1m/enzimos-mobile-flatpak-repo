@@ -648,11 +648,12 @@ def publish(config, release, verify_all=False):
         sizes = {}
         for record in records.values():
             for group in ("objects", "indexes"):
-                sizes.update({key: item["size"] for key, item in record[group].items()})
+                # By digest too: an older kept release can hold other bytes at the same path.
+                sizes.update({(key, item["sha256"]): item["size"] for key, item in record[group].items()})
         for group in (release.objects, release.indexes):
             for key, item in group.items():
                 if item["size"] is None and item["source"] is None:
-                    item["size"] = sizes.get(key)
+                    item["size"] = sizes.get((key, item["sha256"]))
         previous = {}
         if state["head"] in records:
             previous = {key: (f"{INDEX}{state['head']}/{key}", item["sha256"])
