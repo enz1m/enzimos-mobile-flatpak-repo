@@ -31,3 +31,7 @@ to check the active mirror. R2 retains the newest three releases and releases
 published within 14 days. Use `serve` with a retained digest for a temporary
 edge rollback or publish a freshly signed release to roll back the receiver
 and edge together.
+
+## Community
+
+Questions, ideas or something to show? Join the [enzimOS forum](https://forum.enzim.dev).
